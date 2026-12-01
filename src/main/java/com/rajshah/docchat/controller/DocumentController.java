@@ -17,8 +17,12 @@ import java.util.List;
 @RestController
 public class DocumentController {
 
+    private final DocumentService documentService;
+
     @Autowired
-    private DocumentService documentService;
+    public DocumentController(DocumentService documentService) {
+        this.documentService = documentService;
+    }
 
     @GetMapping("/api/documents")
     public ResponseEntity<List<DocumentSummary>> listDocuments() {

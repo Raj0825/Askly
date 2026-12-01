@@ -12,11 +12,14 @@ import java.util.stream.Collectors;
 @Service
 public class RetrievalService {
 
-    @Autowired
-    private ChunkRepository chunkRepository;
+    private final ChunkRepository chunkRepository;
+    private final GeminiService geminiService;
 
     @Autowired
-    private GeminiService geminiService;
+    public RetrievalService(ChunkRepository chunkRepository, GeminiService geminiService) {
+        this.chunkRepository = chunkRepository;
+        this.geminiService = geminiService;
+    }
 
     public double cosineSimilarity(float[] a, float[] b) {
         if (a == null || b == null || a.length == 0 || a.length != b.length) {

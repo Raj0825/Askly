@@ -3,32 +3,34 @@ package com.rajshah.docchat.service;
 import com.rajshah.docchat.entity.Chunk;
 import com.rajshah.docchat.repository.ChunkRepository;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.Spy;
-import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class RetrievalServiceTest {
 
-    @Mock
-    private ChunkRepository chunkRepository;
-
-    @Spy
-    private GeminiService geminiService = new GeminiService(null, "test-key", "http://localhost/embed", "http://localhost/gen");
-
-    @InjectMocks
-    private RetrievalService retrievalService;
+    private ChunkRepository stubChunkRepository(List<Chunk> chunks) {
+        return (ChunkRepository) Proxy.newProxyInstance(
+                ChunkRepository.class.getClassLoader(),
+                new Class<?>[]{ChunkRepository.class},
+                (proxy, method, args) -> {
+                    if ("findByDocumentId".equals(method.getName())) {
+                        return chunks;
+                    }
+                    throw new UnsupportedOperationException("Unexpected call: " + method.getName());
+                }
+        );
+    }
 
     @Test
     void cosineSimilarity_handlesEdgeCasesAndMismatchedLengths() {
+        GeminiService gemini = new GeminiService(null, "test-key", "http://localhost/embed", "http://localhost/gen");
+        RetrievalService retrievalService = new RetrievalService(stubChunkRepository(List.of()), gemini);
+
         assertEquals(0.0, retrievalService.cosineSimilarity(null, new float[]{1f}));
         assertEquals(0.0, retrievalService.cosineSimilarity(new float[]{1f, 2f}, new float[]{1f}));
         assertEquals(0.0, retrievalService.cosineSimilarity(new float[]{0f, 0f}, new float[]{1f, 0f}));
@@ -53,24 +55,44 @@ class RetrievalServiceTest {
         cBlank.setContent("blank");
         cBlank.setEmbeddingJson(" ");
 
-        when(chunkRepository.findByDocumentId(1L)).thenReturn(List.of(c1, c2, c3, cBlank));
-        doReturn(new float[]{1.0f, 0.0f}).when(geminiService).getEmbedding("query");
+        AtomicInteger parseCount = new AtomicInteger();
+        GeminiService stubGemini = new GeminiService(null, "test-key", "http://localhost/embed", "http://localhost/gen") {
+            @Override
+            public float[] getEmbedding(String text) {
+                return new float[]{1.0f, 0.0f};
+            }
 
+            @Override
+            public float[] jsonToEmbedding(String json) {
+                parseCount.incrementAndGet();
+                return super.jsonToEmbedding(json);
+            }
+        };
+
+        RetrievalService retrievalService = new RetrievalService(stubChunkRepository(List.of(c1, c2, c3, cBlank)), stubGemini);
         List<Chunk> top = retrievalService.findTopKRelevantChunks(1L, "query", 2);
 
         assertEquals(2, top.size());
         assertEquals("high", top.get(0).getContent());
         assertEquals("medium", top.get(1).getContent());
-        verify(geminiService, times(3)).jsonToEmbedding(anyString());
+        assertEquals(3, parseCount.get());
     }
 
     @Test
     void findTopKRelevantChunks_skipsEmbeddingCallWhenNoChunksExist() {
-        when(chunkRepository.findByDocumentId(99L)).thenReturn(List.of());
+        AtomicInteger embedCalls = new AtomicInteger();
+        GeminiService stubGemini = new GeminiService(null, "test-key", "http://localhost/embed", "http://localhost/gen") {
+            @Override
+            public float[] getEmbedding(String text) {
+                embedCalls.incrementAndGet();
+                return new float[]{1.0f};
+            }
+        };
 
+        RetrievalService retrievalService = new RetrievalService(stubChunkRepository(List.of()), stubGemini);
         List<Chunk> result = retrievalService.findTopKRelevantChunks(99L, "query", 3);
 
         assertTrue(result.isEmpty());
-        verify(geminiService, never()).getEmbedding(anyString());
+        assertEquals(0, embedCalls.get());
     }
 }

@@ -16,11 +16,14 @@ import java.util.stream.Collectors;
 @RestController
 public class QuestionController {
 
-    @Autowired
-    private RetrievalService retrievalService;
+    private final RetrievalService retrievalService;
+    private final GeminiService geminiService;
 
     @Autowired
-    private GeminiService geminiService;
+    public QuestionController(RetrievalService retrievalService, GeminiService geminiService) {
+        this.retrievalService = retrievalService;
+        this.geminiService = geminiService;
+    }
 
     public static class AskRequest {
         public Long documentId;

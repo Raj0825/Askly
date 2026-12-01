@@ -4,32 +4,30 @@ import com.rajshah.docchat.entity.Chunk;
 import com.rajshah.docchat.service.GeminiService;
 import com.rajshah.docchat.service.RetrievalService;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(QuestionController.class)
 class QuestionControllerTest {
 
-    @Autowired
-    private MockMvc mockMvc;
-
-    @MockBean
-    private RetrievalService retrievalService;
-
-    @MockBean
-    private GeminiService geminiService;
+    private MockMvc buildMockMvc(RetrievalService retrievalService, GeminiService geminiService) {
+        return MockMvcBuilders.standaloneSetup(new QuestionController(retrievalService, geminiService))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+    }
 
     @Test
     void ask_validatesMissingQuestion() throws Exception {
+        MockMvc mockMvc = buildMockMvc(
+                new RetrievalService(null, null),
+                new GeminiService("k", "http://localhost/e", "http://localhost/g")
+        );
+
         mockMvc.perform(post("/api/documents/ask")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"documentId\":1,\"question\":\"   \"}"))
@@ -39,16 +37,25 @@ class QuestionControllerTest {
 
     @Test
     void ask_returnsAnswerWithCitations() throws Exception {
-        Chunk chunk = new Chunk();
-        chunk.setContent("Spring Boot 3.2");
-        chunk.setPageNumber(2);
+        RetrievalService stubRetrieval = new RetrievalService(null, null) {
+            @Override
+            public List<Chunk> findTopKRelevantChunks(Long documentId, String question, int k) {
+                Chunk chunk = new Chunk();
+                chunk.setContent("Spring Boot 3.2");
+                chunk.setPageNumber(2);
+                return List.of(chunk);
+            }
+        };
 
-        when(retrievalService.findTopKRelevantChunks(1L, "Which framework?", 3))
-                .thenReturn(List.of(chunk));
-        when(geminiService.generateAnswer("Which framework?", List.of("Spring Boot 3.2")))
-                .thenReturn("It uses Spring Boot 3.2.");
+        GeminiService stubGemini = new GeminiService("k", "http://localhost/e", "http://localhost/g") {
+            @Override
+            public String generateAnswer(String question, List<String> contextChunks) {
+                return "It uses Spring Boot 3.2.";
+            }
+        };
 
-        mockMvc.perform(post("/api/documents/ask")
+        buildMockMvc(stubRetrieval, stubGemini)
+                .perform(post("/api/documents/ask")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"documentId\":1,\"question\":\"Which framework?\"}"))
                 .andExpect(status().isOk())
