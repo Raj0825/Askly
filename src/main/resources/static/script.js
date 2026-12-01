@@ -1,4 +1,4 @@
-const API_BASE = "";
+const API_BASE = window.location.port === "63342" ? "http://localhost:8080" : "";
 
 let documents = [];
 let selectedDocId = null;
