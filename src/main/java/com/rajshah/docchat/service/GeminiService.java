@@ -2,9 +2,13 @@ package com.rajshah.docchat.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
@@ -12,17 +16,43 @@ import java.util.*;
 @Service
 public class GeminiService {
 
-    @Value("${gemini.api.key}")
-    private String apiKey;
-
-    @Value("${gemini.api.embedding-url}")
-    private String embeddingUrl;
-
-    @Value("${gemini.api.generate-url}")
-    private String generateUrl;
-
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final String apiKey;
+    private final String embeddingUrl;
+    private final String generateUrl;
+    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Autowired
+    public GeminiService(
+            @Value("${gemini.api.key:}") String apiKey,
+            @Value("${gemini.api.embedding-url}") String embeddingUrl,
+            @Value("${gemini.api.generate-url}") String generateUrl) {
+        this(createRestTemplate(), apiKey, embeddingUrl, generateUrl);
+    }
+
+    GeminiService(RestTemplate restTemplate, String apiKey, String embeddingUrl, String generateUrl) {
+        this.restTemplate = restTemplate;
+        this.apiKey = apiKey;
+        this.embeddingUrl = embeddingUrl;
+        this.generateUrl = generateUrl;
+    }
+
+    private static RestTemplate createRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10_000);
+        factory.setReadTimeout(60_000);
+        return new RestTemplate(factory);
+    }
+
+    private HttpHeaders createJsonHeaders() {
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("Gemini API key is not configured (GEMINI_API_KEY).");
+        }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("x-goog-api-key", apiKey);
+        return headers;
+    }
 
     public float[] getEmbedding(String text) {
         Map<String, Object> requestBody = Map.of(
@@ -30,24 +60,30 @@ public class GeminiService {
                 "content", Map.of("parts", List.of(Map.of("text", text)))
         );
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, headers);
-
-        String url = embeddingUrl + "?key=" + apiKey;
-        ResponseEntity<String> response = restTemplate.postForEntity(url, entity, String.class);
+        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, createJsonHeaders());
 
         try {
+            ResponseEntity<String> response = restTemplate.postForEntity(embeddingUrl, entity, String.class);
             JsonNode root = objectMapper.readTree(response.getBody());
             JsonNode valuesNode = root.path("embedding").path("values");
+
+            if (!valuesNode.isArray() || valuesNode.isEmpty()) {
+                throw new IllegalStateException("Gemini embedding response did not contain embedding values.");
+            }
 
             float[] result = new float[valuesNode.size()];
             for (int i = 0; i < valuesNode.size(); i++) {
                 result[i] = (float) valuesNode.get(i).asDouble();
             }
             return result;
+        } catch (HttpClientErrorException.TooManyRequests e) {
+            throw new RateLimitException("Rate-limited by the AI provider (free tier quota reached). Please try again in a minute.", e);
+        } catch (RestClientException e) {
+            throw new IllegalStateException("Failed to call Gemini embedding API.", e);
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
-            throw new RuntimeException("Failed to parse Gemini embedding response: " + response.getBody(), e);
+            throw new IllegalStateException("Failed to parse Gemini embedding response.", e);
         }
     }
 
@@ -68,20 +104,35 @@ public class GeminiService {
                 "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
         );
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, headers);
-
-        String url = generateUrl + "?key=" + apiKey;
+        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, createJsonHeaders());
 
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(url, entity, String.class);
+            ResponseEntity<String> response = restTemplate.postForEntity(generateUrl, entity, String.class);
             JsonNode root = objectMapper.readTree(response.getBody());
-            return root.path("candidates").get(0).path("content").path("parts").get(0).path("text").asText();
-        } catch (org.springframework.web.client.HttpClientErrorException.TooManyRequests e) {
+            JsonNode candidates = root.path("candidates");
+            if (!candidates.isArray() || candidates.isEmpty()) {
+                return "No answer was generated by the AI provider (the response may have been filtered or empty).";
+            }
+
+            JsonNode parts = candidates.get(0).path("content").path("parts");
+            if (!parts.isArray() || parts.isEmpty()) {
+                return "No answer text was returned by the AI provider.";
+            }
+
+            String text = parts.get(0).path("text").asText("");
+            return text.isBlank() ? "No answer text was returned by the AI provider." : text;
+        } catch (HttpClientErrorException.TooManyRequests e) {
             return "I'm currently rate-limited by the AI provider (free tier quota reached). Please try again in a minute.";
+        } catch (RestClientException e) {
+            throw new IllegalStateException("Failed to call Gemini generate API.", e);
         } catch (Exception e) {
-            throw new RuntimeException("Failed to parse Gemini generate response", e);
+            throw new IllegalStateException("Failed to parse Gemini generate response.", e);
+        }
+    }
+
+    public static class RateLimitException extends RuntimeException {
+        public RateLimitException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

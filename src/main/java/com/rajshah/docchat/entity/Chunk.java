@@ -20,6 +20,7 @@ public class Chunk {
 
     private Integer pageNumber;
 
+    @JsonIgnore
     @Lob
     @Column(columnDefinition = "LONGTEXT")
     private String embeddingJson;

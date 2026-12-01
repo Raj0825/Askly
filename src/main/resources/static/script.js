@@ -2,6 +2,7 @@ const API_BASE = "";
 
 let documents = [];
 let selectedDocId = null;
+let selectedFile = null;
 
 const fileInput = document.getElementById("fileInput");
 const dropzone = document.getElementById("dropzone");
@@ -19,24 +20,55 @@ const answerBox = document.getElementById("answerBox");
 const answerText = document.getElementById("answerText");
 const sourcesList = document.getElementById("sourcesList");
 
+function setSelectedFile(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+        setStatus("Only PDF files are supported.", "error");
+        return;
+    }
+    selectedFile = file;
+    dropzoneTitle.textContent = file.name;
+    uploadBtn.disabled = false;
+    setStatus("", null);
+}
+
 fileInput.addEventListener("change", () => {
-    const file = fileInput.files[0];
-    if (file) {
-        dropzoneTitle.textContent = file.name;
-        uploadBtn.disabled = false;
+    setSelectedFile(fileInput.files[0]);
+});
+
+["dragenter", "dragover"].forEach(eventName => {
+    dropzone.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.add("drag-over");
+    });
+});
+
+["dragleave", "drop"].forEach(eventName => {
+    dropzone.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.remove("drag-over");
+    });
+});
+
+dropzone.addEventListener("drop", (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+        setSelectedFile(files[0]);
     }
 });
 
 uploadBtn.addEventListener("click", async () => {
-    const file = fileInput.files[0];
-    if (!file) return;
+    if (!selectedFile) return;
 
     const formData = new FormData();
-    formData.append("file", file);
+    formData.append("file", selectedFile);
 
     uploadBtn.disabled = true;
     setStatus("Reading and chunking the document, this can take a moment…", null);
 
+    let uploadSucceeded = false;
     try {
         const response = await fetch(`${API_BASE}/api/documents/upload`, {
             method: "POST",
@@ -45,24 +77,31 @@ uploadBtn.addEventListener("click", async () => {
 
         if (!response.ok) {
             const errorText = await response.text();
-            setStatus(errorText, "error");
-            uploadBtn.disabled = false;
+            setStatus(errorText || "Upload failed.", "error");
             return;
         }
 
         const doc = await response.json();
-        documents.push(doc);
+        documents.unshift(doc);
         renderDocList();
         docBlock.style.display = "block";
-        setStatus(`Done — "${doc.fileName}" split into ${doc.chunks.length} passages.`, "success");
+        const count = getChunkCount(doc);
+        setStatus(`Done — "${doc.fileName}" split into ${count} passages.`, "success");
+        uploadSucceeded = true;
+        selectedFile = null;
         fileInput.value = "";
         dropzoneTitle.textContent = "Choose a PDF, or drop one here";
     } catch (err) {
         setStatus(`Network error: ${err.message}`, "error");
     } finally {
-        uploadBtn.disabled = true;
+        uploadBtn.disabled = uploadSucceeded || !selectedFile;
     }
 });
+
+function getChunkCount(doc) {
+    if (typeof doc.chunkCount === "number") return doc.chunkCount;
+    return Array.isArray(doc.chunks) ? doc.chunks.length : 0;
+}
 
 function setStatus(message, type) {
     uploadStatus.textContent = message;
@@ -74,10 +113,17 @@ function renderDocList() {
     documents.forEach(doc => {
         const item = document.createElement("div");
         item.className = "doc-item" + (doc.id === selectedDocId ? " selected" : "");
-        item.innerHTML = `
-            <span class="doc-name">${doc.fileName}</span>
-            <span class="doc-meta">${doc.chunks.length} passages</span>
-        `;
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "doc-name";
+        nameSpan.textContent = doc.fileName;
+
+        const metaSpan = document.createElement("span");
+        metaSpan.className = "doc-meta";
+        metaSpan.textContent = `${getChunkCount(doc)} passages`;
+
+        item.appendChild(nameSpan);
+        item.appendChild(metaSpan);
         item.addEventListener("click", () => selectDocument(doc));
         docList.appendChild(item);
     });
@@ -87,7 +133,14 @@ function selectDocument(doc) {
     selectedDocId = doc.id;
     renderDocList();
     askBlock.style.display = "block";
-    selectedDocLabel.innerHTML = `Asking about <strong>${doc.fileName}</strong>`;
+    selectedDocLabel.replaceChildren(
+        document.createTextNode("Asking about "),
+        (() => {
+            const strong = document.createElement("strong");
+            strong.textContent = doc.fileName;
+            return strong;
+        })()
+    );
     answerBox.style.display = "none";
     questionInput.focus();
 }
@@ -112,23 +165,39 @@ async function askQuestion() {
             body: JSON.stringify({ documentId: selectedDocId, question })
         });
 
-        const data = await response.json();
+        const rawBody = await response.text();
+        let data = rawBody;
+        try {
+            data = rawBody ? JSON.parse(rawBody) : null;
+        } catch {
+            // plain-text error response
+        }
 
         if (!response.ok) {
-            answerText.textContent = typeof data === "string" ? data : "Something went wrong.";
+            answerText.textContent = typeof data === "string" && data
+                ? data
+                : (data?.message || "Something went wrong.");
             sourcesList.innerHTML = "";
             answerBox.style.display = "block";
             return;
         }
 
-        answerText.textContent = data.answer;
+        answerText.textContent = data?.answer ?? "";
         sourcesList.innerHTML = "";
 
-        (data.sourceChunks || []).forEach(source => {
+        (data?.sourceChunks || []).forEach(source => {
             const div = document.createElement("div");
             div.className = "source-chunk";
-            const pageLabel = source.pageNumber ? `Page ${source.pageNumber}` : "Page unknown";
-            div.innerHTML = `<span class="page-tag">${pageLabel}</span><div>${source.content}</div>`;
+
+            const pageTag = document.createElement("span");
+            pageTag.className = "page-tag";
+            pageTag.textContent = source.pageNumber ? `Page ${source.pageNumber}` : "Page unknown";
+
+            const contentDiv = document.createElement("div");
+            contentDiv.textContent = source.content ?? "";
+
+            div.appendChild(pageTag);
+            div.appendChild(contentDiv);
             sourcesList.appendChild(div);
         });
 
@@ -142,3 +211,20 @@ async function askQuestion() {
         scanLine.classList.remove("active");
     }
 }
+
+async function loadExistingDocuments() {
+    try {
+        const response = await fetch(`${API_BASE}/api/documents`);
+        if (!response.ok) return;
+        const loaded = await response.json();
+        if (Array.isArray(loaded) && loaded.length > 0) {
+            documents = loaded;
+            renderDocList();
+            docBlock.style.display = "block";
+        }
+    } catch {
+        // Ignore startup load failures; user can still upload
+    }
+}
+
+loadExistingDocuments();

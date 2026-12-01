@@ -132,7 +132,8 @@ html, body {
     transition: border-color 0.2s, background 0.2s;
 }
 
-.dropzone:hover {
+.dropzone:hover,
+.dropzone.drag-over {
     border-color: var(--ember);
     background: rgba(255, 107, 53, 0.04);
 }

@@ -19,6 +19,9 @@ public class RetrievalService {
     private GeminiService geminiService;
 
     public double cosineSimilarity(float[] a, float[] b) {
+        if (a == null || b == null || a.length == 0 || a.length != b.length) {
+            return 0;
+        }
         double dot = 0, normA = 0, normB = 0;
         for (int i = 0; i < a.length; i++) {
             dot += a[i] * b[i];
@@ -29,17 +32,28 @@ public class RetrievalService {
         return dot / (Math.sqrt(normA) * Math.sqrt(normB));
     }
 
+    private record ScoredChunk(Chunk chunk, double similarity) {}
+
     public List<Chunk> findTopKRelevantChunks(Long documentId, String question, int k) {
-        float[] questionEmbedding = geminiService.getEmbedding(question);
+        if (k <= 0) {
+            return List.of();
+        }
         List<Chunk> allChunks = chunkRepository.findByDocumentId(documentId);
+        if (allChunks.isEmpty()) {
+            return List.of();
+        }
+
+        float[] questionEmbedding = geminiService.getEmbedding(question);
 
         return allChunks.stream()
-                .filter(chunk -> chunk.getEmbeddingJson() != null)
-                .sorted(Comparator.comparingDouble(chunk -> {
+                .filter(chunk -> chunk.getEmbeddingJson() != null && !chunk.getEmbeddingJson().isBlank())
+                .map(chunk -> {
                     float[] chunkEmbedding = geminiService.jsonToEmbedding(chunk.getEmbeddingJson());
-                    return -cosineSimilarity(questionEmbedding, chunkEmbedding);
-                }))
+                    return new ScoredChunk(chunk, cosineSimilarity(questionEmbedding, chunkEmbedding));
+                })
+                .sorted(Comparator.comparingDouble(ScoredChunk::similarity).reversed())
                 .limit(k)
+                .map(ScoredChunk::chunk)
                 .collect(Collectors.toList());
     }
 }

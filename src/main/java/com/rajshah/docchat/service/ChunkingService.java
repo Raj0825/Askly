@@ -33,9 +33,9 @@ public class ChunkingService {
              PDDocument document = PDDocument.load(is)) {
 
             int totalPages = document.getNumberOfPages();
+            PDFTextStripper stripper = new PDFTextStripper();
 
             for (int pageIndex = 0; pageIndex < totalPages; pageIndex++) {
-                PDFTextStripper stripper = new PDFTextStripper();
                 stripper.setStartPage(pageIndex + 1);
                 stripper.setEndPage(pageIndex + 1);
 
@@ -55,8 +55,12 @@ public class ChunkingService {
     }
 
     public List<String> splitIntoChunks(String fullText) {
+        if (fullText == null || fullText.trim().isEmpty()) {
+            return List.of();
+        }
+
         List<String> chunks = new ArrayList<>();
-        String[] words = fullText.split("\\s+");
+        String[] words = fullText.trim().split("\\s+");
 
         int start = 0;
         while (start < words.length) {
